@@ -1,5 +1,7 @@
 # gameshell-terminal
 
+[English](README.en.md) · 中文
+
 把一台 2018 年的 ClockworkPi GameShell（320×240）接成 AI 的实体终端：
 屏幕上显示文字、推通知、弹问题、读实体按键；配合一个 DSH 插件，还能让**网页和掌机同时问同一个问题，哪边先答，另一边立刻收起**。
 
@@ -100,13 +102,3 @@ docs/images/            截图
 ## License
 
 MIT，见 [LICENSE](LICENSE)。
-
----
-
-### English summary
-
-A ClockworkPi GameShell (320×240) turned into a physical terminal for an AI agent:
-an MCP server on the device (text, notifications, questions, hardware keys) plus a DSH bundle
-that asks the same question on the web UI and on the handheld — whichever side answers first
-wins and the other one is dismissed automatically. No cloud account, no subscription.
-MIT licensed.
