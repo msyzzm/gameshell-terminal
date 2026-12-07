@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "掌机终端",
+    "description": "把 ClockworkPi GameShell 接成 DSH 的实体终端：注册 gameshell MCP 服务器（显示/通知/提问/按键），并提供 dual_ask 双端提问工具——同一个问题同时出现在网页和掌机上，哪边先答另一边自动收起。",
+    "detail": "docs/DETAIL.md"
+  }
+}

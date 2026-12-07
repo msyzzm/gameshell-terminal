@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# 运行时生成物（服务会在设备上重建）
+current.png
+current.png.new
+alert*.wav
+*.xwd
+
+# Node / DSH
+node_modules/
+.pnpm-debug.log*
+
+# 本地配置与媒体
+.env
+*.mp4
+*.raw

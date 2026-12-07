@@ -1,0 +1,13 @@
+- insert:
+    - id: gameshell-terminal
+      name: '@local/gameshell-terminal'
+      config: {}
+    - id: gameshell-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: gameshell
+        transport: streamable-http
+        # 改成你的掌机地址，例如 http://192.168.1.50:8765/mcp；
+        # 也可以保持默认，用环境变量 GAMESHELL_MCP_URL 覆盖。
+        url: 'http://192.168.1.210:8765/mcp'
+        failOnStartupError: false

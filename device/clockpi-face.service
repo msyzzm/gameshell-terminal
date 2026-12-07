@@ -1,0 +1,15 @@
+[Unit]
+Description=ClockworkPi GameShell AI face (MCP)
+After=network.target
+
+[Service]
+User=cpi
+Group=cpi
+WorkingDirectory=/home/cpi/clockpi-face
+ExecStart=/usr/bin/python3 /home/cpi/clockpi-face/clockpi_face.py
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

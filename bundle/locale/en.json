@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Handheld terminal",
+    "description": "Turns a ClockworkPi GameShell into a DSH physical terminal: registers the gameshell MCP server (show / notify / ask / keys) and adds the dual_ask tool, which asks one question on the web UI and the handheld together and dismisses whichever side was not used.",
+    "detail": "docs/DETAIL.md"
+  }
+}
