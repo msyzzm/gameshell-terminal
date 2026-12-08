@@ -23,6 +23,7 @@
 
 待答：AI 的提问 / 审批（gameshell-terminal 插件 /api/gameshell/poll、/answer）。启动时和列表页
     按 Start 时若有待答，先进待答页：上下选、A 确定、左右翻长问题、B 关闭（题还留着，网页也能答）。
+    提问（非审批、非多选）可按住 Y 说出回答，A 交上去作为「其他」文字；审批只有允许 / 拒绝。
     --overlay：由 dsh_hotkey.py 在游戏里按 R2 叫出，无边框窗口；答完或 B 即退出回游戏。
 
 命令行自检（不开界面）：python dsh_sessions.py --check
@@ -302,14 +303,17 @@ def gs_call(path, data=None, timeout=TIMEOUT):
 
 
 def fetch_prompts():
-    """插件挂着的待答提问 / 审批：[{'id','question','options'}]。
+    """插件挂着的待答提问 / 审批：[{'id','question','options','voice'}]。
+    voice=True 的题可以用语音作答（选项可能为空）。
     since=-1 永远不等于版本号，服务端立刻返回，不会长轮询挂住。"""
     snap = gs_call('/api/gameshell/poll?since=-1')
-    return [p for p in snap.get('prompts') or [] if p.get('id') and p.get('options')]
+    return [p for p in snap.get('prompts') or []
+            if p.get('id') and (p.get('options') or p.get('voice'))]
 
 
-def answer_prompt(pid, choice):
-    gs_call('/api/gameshell/answer', json.dumps({'id': pid, 'choice': choice}).encode('utf-8'))
+def answer_prompt(pid, choice=None, custom=None):
+    body = {'id': pid, 'custom': custom} if custom is not None else {'id': pid, 'choice': choice}
+    gs_call('/api/gameshell/answer', json.dumps(body).encode('utf-8'))
 
 
 def send_prompt(sid, text):
@@ -445,6 +449,7 @@ class App(object):
         self.top = 0
         self.detail = None      # {'sid','title','lines':[...], 'scroll':0}
         self.voice = None       # {'stage': rec/asr/confirm/error, ...}
+        self.voice_ask = None   # 语音是在回答哪道待答题（None：给会话发消息）
         self.wait = None        # 发送后等 AI：{'t0','next','seen'}
         self.picker = None      # 新建会话选工作区：{'items':[{'workspaceId','path','title'}], 'sel', 'top'}
         self.rec_mod = load_voice_tools()
@@ -588,6 +593,8 @@ class App(object):
     def draw(self):
         if self.ask and self.ask['prompts']:
             self.draw_ask()
+            if self.voice:
+                self.draw_voice()
         elif self.detail and self.viewer:
             self.draw_viewer()
         elif self.detail:
@@ -724,9 +731,13 @@ class App(object):
         d['scroll'] = max(0, d['scroll'] + len(d['lines']) - old_len)
 
     # ---------- 语音
-    def voice_start(self):
-        if not self.rec_mod or not self.detail or self.wait:
+    def voice_start(self, ask_id=None):
+        """ask_id：给待答页这道题录语音回答；None：给当前会话发消息。"""
+        if not self.rec_mod:
             return
+        if ask_id is None and (not self.detail or self.wait):
+            return
+        self.voice_ask = ask_id
         self.rec_mod.setup_mixer()
         rec = self.rec_mod.Recorder()
         rec.start()
@@ -776,6 +787,8 @@ class App(object):
         self.voice = None
 
     def voice_send(self):
+        if self.voice_ask is not None:
+            return self.voice_answer()
         text = self.voice['text']
         self.voice = {'stage': 'sending'}
         self.draw()
@@ -826,13 +839,13 @@ class App(object):
                 self.voice_send()
             elif k == self.y_key:
                 self.voice = None
-                self.voice_start()
+                self.voice_start(self.voice_ask)
             elif k in (self.b_key, pygame.K_ESCAPE):
                 self.voice = None
         elif stage == 'error':
             if k == self.y_key:
                 self.voice = None
-                self.voice_start()
+                self.voice_start(self.voice_ask)
             elif k in (self.b_key, pygame.K_ESCAPE):
                 self.voice = None
 
@@ -997,23 +1010,44 @@ class App(object):
     def ask_submit(self):
         a = self.ask
         p = a['prompts'][a['i']]
+        if not p['options']:
+            return
         a['msg'] = u'提交中…'
         self.draw()
+        err = self.ask_post(p['id'], choice=p['options'][a['sel']])
+        a['msg'] = err or u''
+        if not err:
+            self.ask_done(p['id'])
+
+    def ask_post(self, pid, choice=None, custom=None):
+        """提交一个回答，返回出错提示（成功返回 None）。"""
         try:
-            answer_prompt(p['id'], p['options'][a['sel']])
+            answer_prompt(pid, choice, custom)
         except AuthError as e:
-            a['msg'] = e.args[0]
-            return
+            return e.args[0]
         except HTTPError as e:
             if e.code != 404:             # 404：已经被网页答掉，当作完成
-                a['msg'] = u'提交失败：HTTP %d' % e.code
-                return
+                return u'提交失败：HTTP %d' % e.code
         except Exception as e:
-            a['msg'] = u'提交失败：%s' % str(e)[:20]
-            return
-        a['msg'] = u''
+            return u'提交失败：%s' % str(e)[:20]
+        return None
+
+    def ask_done(self, pid):
         prompts = self.ask_fetch()
-        self.ask_sync([q for q in prompts or [] if q['id'] != p['id']])
+        self.ask_sync([q for q in prompts or [] if q['id'] != pid])
+
+    def voice_answer(self):
+        """把确认过的语音文字作为这道题的「其他」回答交上去。"""
+        pid, text = self.voice_ask, self.voice['text']
+        self.voice = {'stage': 'sending'}
+        self.draw()
+        err = self.ask_post(pid, custom=text)
+        if err:
+            self.voice = {'stage': 'error', 'text': err}
+            return
+        self.voice, self.voice_ask = None, None
+        if self.ask:
+            self.ask_done(pid)
 
     def ask_question_lines(self):
         a = self.ask
@@ -1045,18 +1079,31 @@ class App(object):
             self.scr.blit(self.f.render(clip(self.f, opt, W - 16), True, (235, 240, 250)), (8, y + 2))
             y += ASK_OPT_H
         pygame.draw.rect(self.scr, (20, 22, 30), (0, H - 24, W, 24))
-        more = len(lines) > rows
-        hint = a['msg'] or (u'上下选  A 确定  左右翻问题  B 关闭' if more else u'上下选  A 确定  B 关闭')
+        hint = a['msg'] or self.ask_hint(p, len(lines) > rows)
         self.scr.blit(self.f_small.render(hint, True, (150, 200, 255)), (6, H - 19))
+
+    def ask_hint(self, p, more):
+        parts = []
+        if p['options']:
+            parts.append(u'上下选  A 确定')
+        if p.get('voice') and self.rec_mod:
+            parts.append(u'按住Y语音答')
+        if more:
+            parts.append(u'左右翻')
+        parts.append(u'B 关闭')
+        return u'  '.join(parts)
 
     def ask_key(self, k):
         """返回 False 表示整个程序该退出（游戏里叫出来、答完或按 B）。"""
         a = self.ask
-        n = len(a['prompts'][a['i']]['options'])
+        p = a['prompts'][a['i']]
+        n = len(p['options'])
         if k in (self.b_key, pygame.K_ESCAPE):
             self.ask = None
             return not self.overlay
-        if k in (pygame.K_UP, pygame.K_DOWN):
+        if k == self.y_key and p.get('voice'):
+            self.voice_start(p['id'])
+        elif k in (pygame.K_UP, pygame.K_DOWN) and n:
             a['sel'] = (a['sel'] + (-1 if k == pygame.K_UP else 1)) % n
         elif k in (pygame.K_LEFT, pygame.K_RIGHT):
             last = max(0, len(self.ask_question_lines()) - self.ask_rows())
@@ -1078,7 +1125,7 @@ class App(object):
             self.refresh()
         running = True
         while running:
-            if self.ask:
+            if self.ask and not self.voice:            # 录语音回答时不换题
                 self.ask_poll()
                 if self.ask and not self.ask['prompts']:     # 全被网页答掉了
                     self.ask = None
@@ -1096,13 +1143,13 @@ class App(object):
                 elif e.type == pygame.KEYUP:
                     if e.key == self.y_key and self.voice and self.voice['stage'] == 'rec':
                         self.voice_stop()
+                elif e.type == pygame.KEYDOWN and self.voice:
+                    if self.voice['stage'] != 'rec':
+                        self.voice_key(e.key)
                 elif e.type == pygame.KEYDOWN and self.ask:
                     running = self.ask_key(e.key)
                     if running and not self.ask and not self.items:
                         self.refresh()             # 开机直接进的待答页，列表还没读过
-                elif e.type == pygame.KEYDOWN and self.voice:
-                    if self.voice['stage'] != 'rec':
-                        self.voice_key(e.key)
                 elif e.type == pygame.KEYDOWN and self.picker:
                     self.picker_key(e.key)
                 elif e.type == pygame.KEYDOWN and self.viewer and self.detail:

@@ -73,7 +73,7 @@ The bundle hooks `user-questions/request` and `approval/request` with `prepend: 
 
 The handheld is the client: `dsh_hotkey.py` long-polls `GET /api/gameshell/poll?since=<version>` (held up to 25 s when nothing changed) only to play the alert; the prompt page fetches the list immediately with `since=-1` and answers with `POST /api/gameshell/answer {id, choice}`. Both endpoints sit behind the normal DSH login. The connection goes handheld → site, so it works at home and away.
 
-- **On the handheld**: a question shows its text and options plus a trailing "去网页回答" (answer on the web); an approval shows "允许一次 / 拒绝 / 去网页决定" (allow once / reject / decide on the web). Multi-select, free-text and over-limit questions only point you to the web.
+- **On the handheld**: a question shows its text and options, and you can also hold Y to answer by voice (the recognised text goes back as the "Other" answer, so free-text and over-limit questions work too); an approval shows "允许一次 / 拒绝" (allow once / reject). Multi-select questions only point you to the web.
 - **Handheld answers first**: the `signal` of the request handed to the web is swapped for the bundle's own and `abort()`ed; the web wait settles with `ASK_ABORTED` and the card is dismissed.
   `userQuestions/answer` can't be called from outside: it only works for questions already `continued`, and approvals can't be answered remotely at all.
 - **Web answers first**: within 3 s the prompt page notices and moves to the next prompt; when it was opened from a game and nothing is left, it exits and the game resumes.

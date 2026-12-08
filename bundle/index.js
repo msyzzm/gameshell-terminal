@@ -27,11 +27,10 @@ const WEB_SETTLE_MS = 3000
 const TO_WEB = '去网页回答'
 const APPROVE = '允许一次'
 const REJECT = '拒绝'
-const APPROVAL_TO_WEB = '去网页决定'
 
 /** Prompts waiting for the handheld, plus long-poll bookkeeping. */
 const board = {
-  prompts: new Map(),     // id -> { id, question, options, settle }
+  prompts: new Map(),     // id -> { id, question, options, voice, settle }
   version: 1,
   waiters: new Set(),
   lastPoll: 0,
@@ -44,7 +43,7 @@ function bump() {
 }
 
 function snapshot() {
-  const prompts = [...board.prompts.values()].map(({ id, question, options }) => ({ id, question, options }))
+  const prompts = [...board.prompts.values()].map(({ id, question, options, voice }) => ({ id, question, options, voice }))
   return { version: board.version, prompts }
 }
 
@@ -54,10 +53,12 @@ function handheldOnline() {
 
 /**
  * Queue one question for the handheld until it is answered.
- * @returns the chosen option label, or null when the request should stay with
- *   the web UI (B pressed, "go to web" chosen, or the request was withdrawn).
+ * @param voice - whether the handheld may answer with free text (spoken on the device).
+ * @returns the chosen option label, `{ custom }` for a free-text answer, or null
+ *   when the request should stay with the web UI ("go to web" chosen, or the
+ *   request was withdrawn).
  */
-function askHandheld(question, options, signal) {
+function askHandheld(question, options, signal, voice = false) {
   if (signal.aborted) return Promise.resolve(null)
   return new Promise(resolve => {
     const id = randomUUID()
@@ -68,7 +69,7 @@ function askHandheld(question, options, signal) {
       resolve(choice)
     }
     const onAbort = () => settle(null)
-    board.prompts.set(id, { id, question, options, settle })
+    board.prompts.set(id, { id, question, options, voice, settle })
     signal.addEventListener('abort', onAbort, { once: true })
     bump()
   })
@@ -84,16 +85,26 @@ async function answerQuestions(request, signal) {
   for (const item of request.questions) {
     const labels = (item.options ?? []).map(option => String(option.label))
     const text = clip([item.header, item.question, item.detail].filter(Boolean).join('\n'), MAX_TEXT)
-    const supported = item.multiSelect !== true && labels.length > 0
-      && labels.length <= MAX_OPTIONS && labels.every(label => label.length > 0 && label.length <= MAX_LABEL)
-    if (!supported) {
-      // 多选、自由填写、选项超限：掌机只负责提醒，答案去网页填。
+    if (item.multiSelect === true) {
+      // 多选：掌机只负责提醒，答案去网页填。
       await askHandheld(clip(text + '\n（此题请到网页回答）', MAX_TEXT), [TO_WEB], signal)
       return null
     }
-    const shown = labels.length < MAX_OPTIONS ? [...labels, TO_WEB] : labels
-    const choice = await askHandheld(text, shown, signal)
-    if (choice === null || choice === TO_WEB || !labels.includes(choice)) return null
+    // 审批类提问只有固定选项；其余都能在掌机上用语音作答（填进「其他」）。
+    const voice = item.intent?.kind !== 'approval'
+    const fits = labels.length <= MAX_OPTIONS && labels.every(label => label.length > 0 && label.length <= MAX_LABEL)
+    // 选项超限：掌机只列不下，只留语音。
+    const shown = fits ? labels : []
+    if (shown.length === 0 && !voice) {
+      await askHandheld(clip(text + '\n（此题请到网页回答）', MAX_TEXT), [TO_WEB], signal)
+      return null
+    }
+    const choice = await askHandheld(text, shown, signal, voice)
+    if (choice !== null && typeof choice === 'object') {
+      answers.push({ id: item.id, selected: [], custom: choice.custom })
+      continue
+    }
+    if (choice === null || !labels.includes(choice)) return null
     answers.push({ id: item.id, selected: [choice] })
   }
   return { answers }
@@ -102,7 +113,7 @@ async function answerQuestions(request, signal) {
 async function answerApproval(request, signal) {
   const reason = request.displayReason?.zh ?? request.displayReason?.en ?? request.reason
   const text = clip(['需要审批：' + request.toolName, reason].filter(Boolean).join('\n'), MAX_TEXT)
-  const choice = await askHandheld(text, [APPROVE, REJECT, APPROVAL_TO_WEB], signal)
+  const choice = await askHandheld(text, [APPROVE, REJECT], signal)
   if (choice === APPROVE) return 'allowed-once'
   if (choice === REJECT) return 'rejected'
   return null
@@ -179,7 +190,10 @@ function handlePoll(req, res) {
   res.on('close', finish)
 }
 
-/** POST { id, choice }: choice is one of the prompt's options, or null to leave it to the web UI. */
+/**
+ * POST { id, choice } or { id, custom }: choice is one of the prompt's options,
+ * or null to leave it to the web UI; custom is free text, only for voice prompts.
+ */
 function handleAnswer(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST only' })
   let size = 0
@@ -194,6 +208,14 @@ function handleAnswer(req, res) {
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return sendJson(res, 400, { error: 'bad json' }) }
     const prompt = board.prompts.get(body?.id)
     if (prompt === undefined) return sendJson(res, 404, { error: 'no such prompt' })
+    if (body.custom !== undefined) {
+      const custom = typeof body.custom === 'string' ? body.custom.trim() : ''
+      if (!prompt.voice || custom.length === 0 || custom.length > MAX_TEXT) {
+        return sendJson(res, 400, { error: 'bad custom answer' })
+      }
+      prompt.settle({ custom })
+      return sendJson(res, 200, { ok: true })
+    }
     const choice = body.choice ?? null
     if (choice !== null && !prompt.options.includes(choice)) return sendJson(res, 400, { error: 'unknown option' })
     prompt.settle(choice)
