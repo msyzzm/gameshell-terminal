@@ -12,6 +12,7 @@ import json
 import math
 import os
 import queue
+import re
 import select
 import socket
 import socketserver
@@ -21,6 +22,9 @@ import sys
 import threading
 import time
 import wave
+import http.cookiejar
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from PIL import Image, ImageDraw, ImageFont
@@ -89,10 +93,12 @@ def wake():
     for d in glob.glob(BL_DIR + "/*"):
         try:
             p = os.path.join(d, "brightness")
-            if os.path.exists(p) and int(open(p).read().strip()) == 0:
+            if os.path.exists(p):
                 mx = int(open(os.path.join(d, "max_brightness")).read().strip()) or 1
-                with open(p, "w") as f:
-                    f.write(str(mx))
+                # 不只是 0 才补：开机后缺省可能停在 1/9，暗到看不清，展示时一律给满。
+                if int(open(p).read().strip()) < mx:
+                    with open(p, "w") as f:
+                        f.write(str(mx))
         except Exception:
             pass
         try:
@@ -359,8 +365,28 @@ def beep(repeat=1):
             build_alert(path, repeat)
         subprocess.Popen(["aplay", "-q", path],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # 用户选择：蓝牙耳机连着时喇叭和耳机一起响，摘下耳机也不会漏听。
+        for mac in bt_a2dp_sinks():
+            subprocess.Popen(["aplay", "-q", "-D",
+                              "bluealsa:DEV={0},PROFILE=a2dp".format(mac), path],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env=dict(os.environ, LIBASOUND_THREAD_SAFE="0"))
     except Exception:
         pass
+
+
+def bt_a2dp_sinks():
+    """问 bluealsa 当前有哪些已连接的 A2DP 耳机，返回 MAC 列表；没有 bluealsa 时返回空。"""
+    try:
+        out = subprocess.run(
+            ["dbus-send", "--system", "--print-reply", "--dest=org.bluealsa",
+             "/org/bluealsa", "org.bluealsa.Manager1.GetPCMs"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2).stdout
+    except Exception:
+        return []
+    found = re.findall(r"/dev_([0-9A-F_]{17})/a2dpsrc/sink",
+                       out.decode("utf-8", "replace"))
+    return sorted(set(m.replace("_", ":") for m in found))
 
 
 def status():
@@ -700,6 +726,145 @@ class Server(socketserver.ThreadingMixIn, HTTPServer):
     allow_reuse_address = True
 
 
+# ---------------- 远程提问：掌机主动连 DSH 网站 ----------------
+# DSH 插件 gameshell-terminal 把每个提问 / 审批挂到 /api/gameshell/poll，
+# 这里长轮询取题、复用上面的 ask 界面作答，再 POST 到 /api/gameshell/answer。
+# 方向是掌机 → 网站，所以只要掌机能上网，在不在家都能收到。
+DSH_URL = os.environ.get("DSH_URL", "").rstrip("/")   # 例如 https://dsh.example.com；不设则不启用远程提问
+DSH_COOKIE_FILE = "/home/cpi/.dsh-lite-session"   # 与 dsh-lite 共用配对得到的登录 cookie
+REMOTE_ROUNDS = 6            # 每轮 300 秒没人答就重弹（带提示音），最多 6 轮
+REMOTE_POLL_TIMEOUT = 40     # 服务端最长挂 25 秒
+
+
+class RemoteAuthError(Exception):
+    pass
+
+
+class Remote(object):
+    def __init__(self):
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        self.primed = False
+        self.lock = threading.Lock()
+        self.current = None      # 正在掌机上显示的题：{id, tid, prompt, rounds, cancelled}
+
+    def prime(self):
+        """像浏览器一样先 GET /，让站点补签 dsh-auth cookie。"""
+        try:
+            raw = open(DSH_COOKIE_FILE).read().strip()
+        except OSError:
+            raise RemoteAuthError("未配对：缺 " + DSH_COOKIE_FILE)
+        if raw.startswith("dsh_session="):
+            raw = raw[len("dsh_session="):]
+        host = DSH_URL.split("://", 1)[1].split("/", 1)[0]
+        self.jar.clear()
+        self.jar.set_cookie(http.cookiejar.Cookie(
+            0, "dsh_session", raw, None, False, host, False, False, "/", True,
+            DSH_URL.startswith("https"), None, False, None, None, {}))
+        try:
+            self.opener.open(DSH_URL + "/", timeout=20).close()
+        except urllib.error.HTTPError as ex:
+            if ex.code in (401, 403):
+                raise RemoteAuthError("cookie 失效，需要重新配对")
+            raise
+        self.primed = True
+
+    def call(self, path, data=None, timeout=20):
+        if not self.primed:
+            self.prime()
+        for attempt in (0, 1):
+            req = urllib.request.Request(DSH_URL + path, data)
+            if data is not None:
+                req.add_header("Content-Type", "application/json")
+            try:
+                with self.opener.open(req, timeout=timeout) as f:
+                    return json.loads(f.read().decode("utf-8"))
+            except urllib.error.HTTPError as ex:
+                if ex.code not in (401, 403):
+                    raise
+                if attempt:
+                    raise RemoteAuthError("cookie 失效，需要重新配对")
+                self.prime()
+
+    def loop(self):
+        version = 0
+        while True:
+            try:
+                snap = self.call("/api/gameshell/poll?since={0}".format(version),
+                                 timeout=REMOTE_POLL_TIMEOUT)
+            except RemoteAuthError as ex:
+                log("remote: {0}".format(ex))
+                self.primed = False
+                time.sleep(60)
+                continue
+            except Exception as ex:
+                log("remote poll failed: {0}".format(ex))
+                time.sleep(5)
+                continue
+            version = snap.get("version", 0)
+            self.sync(snap.get("prompts") or [])
+
+    def sync(self, prompts):
+        """对齐服务端的待答列表：被撤回的题收起，空闲时显示最早的一题。"""
+        ids = [p.get("id") for p in prompts]
+        with self.lock:
+            cur = self.current
+            if cur is not None and cur["id"] not in ids:
+                cur["cancelled"] = True          # 网页已答或请求撤回
+                try:
+                    tool_call("cancel", {"task_id": cur["tid"]})
+                except Exception:
+                    pass
+                screen.hide()
+                self.current = None
+            if self.current is None and prompts:
+                self.start(prompts[0])
+
+    def ask(self, prompt):
+        started = tool_call("ask", {"question": prompt["question"],
+                                    "options": prompt["options"], "timeout": 300})
+        return started.split()[0].split("=", 1)[1]
+
+    def start(self, prompt):
+        try:
+            tid = self.ask(prompt)
+        except ValueError as ex:                 # MCP 那边正占着屏幕：下一次轮询再试
+            log("remote: cannot show prompt: {0}".format(ex))
+            return
+        cur = {"id": prompt["id"], "tid": tid, "prompt": prompt, "rounds": 1, "cancelled": False}
+        self.current = cur
+        threading.Thread(target=self.watch, args=(cur,), daemon=True).start()
+
+    def watch(self, cur):
+        while True:
+            result = read_task(cur["tid"], MAX_POLL_WAIT)
+            if result == "pending":
+                continue
+            if cur["cancelled"] or result == "cancelled":
+                return
+            if result != "timeout" or cur["rounds"] >= REMOTE_ROUNDS:
+                break
+            with self.lock:                      # 没人答：重弹一次（会再响铃）
+                if cur["cancelled"]:
+                    return
+                try:
+                    cur["tid"] = self.ask(cur["prompt"])
+                except ValueError:
+                    break
+                cur["rounds"] += 1
+        choice = result if result in cur["prompt"]["options"] else None   # B / 超时 → 交给网页
+        screen.hide()
+        with self.lock:
+            if self.current is cur:
+                self.current = None
+        body = json.dumps({"id": cur["id"], "choice": choice}).encode("utf-8")
+        try:
+            self.call("/api/gameshell/answer", body)
+        except Exception as ex:
+            log("remote answer failed: {0}".format(ex))
+        log("remote prompt {0} -> {1}".format(cur["id"][:8], choice))
+
+
 def main():
     global screen, keys
     # 掌机是常亮终端：关掉 X 的 10 分钟省电熄屏，否则消息来了屏幕仍是黑的。
@@ -710,6 +875,10 @@ def main():
         status().get("ip", "192.168.1.210"), PORT), "AI 实体界面")
     log("serving on {0}:{1}/mcp  screen {2}x{3}@{4}bpp".format(
         HOST, PORT, screen.w, screen.h, screen.bpp))
+    if DSH_URL:
+        threading.Thread(target=Remote().loop, daemon=True).start()
+    else:
+        log("DSH_URL not set, remote questions disabled")
     Server((HOST, PORT), Handler).serve_forever()
 
 
