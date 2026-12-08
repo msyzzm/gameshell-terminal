@@ -1,0 +1,20 @@
+[Unit]
+Description=GameShell DSH hotkey (R2) + prompt alert
+After=network-online.target
+
+[Service]
+User=cpi
+Group=cpi
+WorkingDirectory=/home/cpi/dsh-lite
+ExecStart=/usr/bin/python /home/cpi/dsh-lite/dsh_hotkey.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/cpi/.Xauthority
+# aplay 经 cpi 的 PulseAudio 出声（连着蓝牙耳机就走耳机）
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DSH_URL=https://dsh.example.com
+
+[Install]
+WantedBy=multi-user.target

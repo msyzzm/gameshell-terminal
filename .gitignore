@@ -16,3 +16,4 @@ node_modules/
 .env
 *.mp4
 *.raw
+!device/alert.wav

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Handheld terminal",
-    "description": "Turns a ClockworkPi GameShell into a DSH physical terminal: registers the gameshell MCP server (show / notify / ask / keys) and mirrors every agent question and approval to the handheld; whichever of the web UI and the handheld answers first wins and the other is dismissed.",
+    "description": "Turns a ClockworkPi GameShell into a DSH physical terminal: every agent question and approval is mirrored to the handheld with an alert tone, answerable even mid-game with R2; whichever of the web UI and the handheld answers first wins and the other is dismissed.",
     "detail": "docs/DETAIL.md"
   }
 }
