@@ -89,7 +89,7 @@ ssh cpi@<掌机IP> 'sudo cp /home/cpi/clockpi-face/clockpi-face.service /etc/sys
 - 掌机离线不影响 DSH 启动（`failOnStartupError: false`），提问自动退化为只在网页进行；掌机之后上线仍会收到还没答的题。
 - `mcp__gameshell__*` 工具（show / notify 等）由 DSH 主机推到掌机 8765 端口，只在局域网内有效；提问/审批镜像不受此限。
 - 配对 cookie 过期后掌机收不到题（日志出现「cookie 失效」），重新写入 cookie 即可。
-- 掌机连着蓝牙耳机（经 bluez-alsa 的 A2DP）时，提示音会在喇叭和耳机里同时播放。
+- 提示音走 ALSA 默认设备：掌机上跑着 PulseAudio 时由它决定出口（例如连着蓝牙耳机就走耳机）。服务需能连上 cpi 的 PulseAudio，可在 drop-in 里加 `Environment=XDG_RUNTIME_DIR=/run/user/1000`。
 - 提醒音是运行时合成的 1.5 秒三音阶（C5-E5-G5 + C5），改 `ALERT_NOTES` 即可换音型；**改音型要同时改 `ALERT_FILE` 的文件名**，否则设备上缓存的 WAV 不会重建。
 
 ## 排查

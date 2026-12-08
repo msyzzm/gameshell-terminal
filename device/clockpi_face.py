@@ -12,7 +12,6 @@ import json
 import math
 import os
 import queue
-import re
 import select
 import socket
 import socketserver
@@ -363,30 +362,11 @@ def beep(repeat=1):
             "/tmp/clockpi_alert_x{0}.wav".format(repeat)
         if not os.path.exists(path):
             build_alert(path, repeat)
+        # 走 ALSA 默认设备：装了 PulseAudio 时由它决定出口（连着蓝牙耳机就走耳机）。
         subprocess.Popen(["aplay", "-q", path],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # 用户选择：蓝牙耳机连着时喇叭和耳机一起响，摘下耳机也不会漏听。
-        for mac in bt_a2dp_sinks():
-            subprocess.Popen(["aplay", "-q", "-D",
-                              "bluealsa:DEV={0},PROFILE=a2dp".format(mac), path],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             env=dict(os.environ, LIBASOUND_THREAD_SAFE="0"))
     except Exception:
         pass
-
-
-def bt_a2dp_sinks():
-    """问 bluealsa 当前有哪些已连接的 A2DP 耳机，返回 MAC 列表；没有 bluealsa 时返回空。"""
-    try:
-        out = subprocess.run(
-            ["dbus-send", "--system", "--print-reply", "--dest=org.bluealsa",
-             "/org/bluealsa", "org.bluealsa.Manager1.GetPCMs"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2).stdout
-    except Exception:
-        return []
-    found = re.findall(r"/dev_([0-9A-F_]{17})/a2dpsrc/sink",
-                       out.decode("utf-8", "replace"))
-    return sorted(set(m.replace("_", ":") for m in found))
 
 
 def status():

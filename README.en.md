@@ -101,7 +101,7 @@ normal DSH login. The connection goes handheld → site, so it works from any ne
 - A missing handheld does not block DSH startup (`failOnStartupError: false`); questions degrade to web-only, and unanswered ones still reach the handheld once it comes back.
 - The `mcp__gameshell__*` tools (show / notify …) are pushed from the DSH host to port 8765 and only work on the LAN; question/approval mirroring does not have this limit.
 - When the login cookie expires the handheld stops receiving prompts (the log says the cookie is invalid); write a fresh cookie.
-- With a Bluetooth headset connected through bluez-alsa (A2DP), the alert tone plays on both the speaker and the headset.
+- The alert tone uses the ALSA default device; when PulseAudio runs on the handheld it picks the output (e.g. a connected Bluetooth headset). The service must be able to reach cpi's PulseAudio — add `Environment=XDG_RUNTIME_DIR=/run/user/1000` in a drop-in.
 - The alert tone is a 1.5 s three-note chime (C5–E5–G5 + C5) synthesised at runtime. Changing `ALERT_NOTES`
   also requires changing the `ALERT_FILE` name, otherwise the cached WAV on the device is never rebuilt.
 
